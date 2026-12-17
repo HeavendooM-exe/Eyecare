@@ -1,5 +1,5 @@
 """
-EyeCare 2.4.0 - a CareUEyes-style eye protection app for Windows.
+EyeCare 2.5.0 - a CareUEyes-style eye protection app for Windows.
 
 Features
   * Blue-light filter shown in Kelvin (6500 K down to 2700 K) + brightness
@@ -14,6 +14,7 @@ Features
         Ctrl+Alt+Down   dimmer
         Ctrl+Alt+P      pause / resume
         Ctrl+Alt+G      grayscale on/off
+        Ctrl+Alt+R      fix the screen (clear everything and apply it again)
   * Schedule: custom times, or automatic sunset-to-sunrise from your coordinates
   * Per-app profiles (e.g. no tint while Photoshop is focused)
   * Break reminders (20-20-20) with eye exercises and an optional sound
@@ -21,6 +22,8 @@ Features
   * Re-applies the filter after sleep, unlock and monitor changes
   * Daily stats, system tray icon, start with Windows
   * Rounded, smooth look: Red & Black, Dark and Light themes, your own accent color, and a roundness slider
+  * Quick settings panel (click the tray icon), a Fix screen reset, a bedtime nudge with
+    overnight dimming, and a welcome screen on first run
   * Clicking the pinned taskbar shortcut again opens the window of the running app
   * Error log (%APPDATA%\\EyeCare\\eyecare.log) and a "copy diagnostics" button
   * Update check against the GitHub releases page
@@ -76,7 +79,7 @@ except ImportError:  # app still works without a tray icon
     TRAY_OK = False
 
 APP_NAME = "EyeCare"
-APP_VERSION = "2.4.0"
+APP_VERSION = "2.5.0"
 GITHUB_REPO = "HeavendooM-exe/Eyecare"
 RELEASES_URL = f"https://github.com/{GITHUB_REPO}/releases/latest"
 RUN_KEY = r"Software\Microsoft\Windows\CurrentVersion\Run"
@@ -169,6 +172,10 @@ DEFAULTS = {
     "accent_color": "",      # empty = the theme's own accent
     "roundness": 70,         # 0 = sharp corners, 100 = fully round
     "animations": True,
+    "bedtime_on": False,
+    "bedtime_time": "23:30",
+    "bedtime_dim": 25,
+    "welcome_done": False,
     "update_check": True,
     "autostart": False,
     "start_minimized": False,
@@ -183,14 +190,15 @@ VAR_TYPES = {
     "schedule_on": bool, "schedule_mode": str, "schedule_start": str,
     "schedule_end": str, "schedule_preset": str, "latitude": str, "longitude": str,
     "smooth_fade": bool, "all_monitors": bool, "theme": str, "accent_color": str, "roundness": int,
-    "animations": bool, "update_check": bool,
+    "animations": bool, "bedtime_on": bool, "bedtime_time": str, "bedtime_dim": int,
+    "welcome_done": bool, "update_check": bool,
     "autostart": bool, "start_minimized": bool,
 }
 
 LIMITS = {"strength": (0, 100), "brightness": (30, 100), "extra_dim": (0, 80),
-          "gray": (0, 100), "roundness": (0, 100), "work_min": (1, 180), "rest_sec": (5, 300), "idle_min": (1, 60)}
+          "gray": (0, 100), "roundness": (0, 100), "bedtime_dim": (0, 60), "work_min": (1, 180), "rest_sec": (5, 300), "idle_min": (1, 60)}
 
-EXPORT_KEYS = [k for k in VAR_TYPES if k != "autostart"]  # autostart is per-PC
+EXPORT_KEYS = [k for k in VAR_TYPES if k not in ("autostart", "welcome_done")]  # per-PC settings
 
 BREAK_TIPS = [
     "Look at something about 20 feet (6 m) away",
@@ -199,6 +207,8 @@ BREAK_TIPS = [
     "Close your eyes and relax your face",
 ]
 
+BEDTIME_END = 5 * 60    # bedtime dimming lasts until 05:00
+BEDTIME_WARMTH = 55    # warmth is raised to at least this overnight
 FADE_STEP = 3.0        # units per frame (0-100 scale)
 FADE_MS = 30           # milliseconds per frame
 IDLE_PAUSE_S = 30      # seconds without input before the break timer waits
@@ -228,6 +238,8 @@ class LASTINPUTINFO(ctypes.Structure):
 
 user32.MessageBoxW.argtypes = [wintypes.HWND, wintypes.LPCWSTR, wintypes.LPCWSTR, wintypes.UINT]
 user32.MessageBoxW.restype = ctypes.c_int
+user32.SystemParametersInfoW.argtypes = [wintypes.UINT, wintypes.UINT, ctypes.c_void_p, wintypes.UINT]
+user32.SystemParametersInfoW.restype = wintypes.BOOL
 shell32.SetCurrentProcessExplicitAppUserModelID.argtypes = [wintypes.LPCWSTR]
 user32.GetDC.argtypes = [wintypes.HWND]
 user32.GetDC.restype = wintypes.HDC
@@ -304,6 +316,17 @@ def desktop_locked():
     return False
 
 
+def work_area(root):
+    """Usable desktop area (left, top, right, bottom), without the taskbar."""
+    try:
+        rect = wintypes.RECT()
+        if user32.SystemParametersInfoW(0x0030, 0, ctypes.byref(rect), 0) and rect.right > rect.left:  # SPI_GETWORKAREA
+            return rect.left, rect.top, rect.right, rect.bottom
+    except Exception:
+        pass
+    return 0, 0, root.winfo_screenwidth(), root.winfo_screenheight()
+
+
 def screen_signature():
     """Changes when monitors are plugged in, removed or rearranged."""
     return tuple(user32.GetSystemMetrics(i) for i in (80, 76, 77, 78, 79))
@@ -345,6 +368,7 @@ def warmth_of(kelvin):
 _displays = []
 _displays_time = 0.0
 _floor = 0.0  # lowest channel multiplier Windows has accepted so far (learned automatically)
+_last_good = (1.0, 1.0, 1.0)  # the last ramp Windows accepted
 
 
 def active_displays(force=False):
@@ -391,15 +415,28 @@ def _try_ramp(red, green, blue, all_monitors):
 def set_gamma(red, green, blue, all_monitors=True):
     """Apply a gamma ramp. Windows refuses ramps that are too extreme, so when that
     happens we find the limit automatically and stay just inside it."""
-    global _floor
+    global _floor, _last_good
     for _ in range(14):
         r, g, b = (max(_floor, x) for x in (red, green, blue))
         if _try_ramp(r, g, b, all_monitors):
+            _last_good = (r, g, b)
             return
-        if not _try_ramp(1.0, 1.0, 1.0, all_monitors):
-            return  # even a plain ramp failed (screen locked, driver busy): try again later
+        if not _try_ramp(*_last_good, all_monitors):
+            return  # even the previous setting failed (screen locked, driver busy): try again later
         _floor = min(1.0, max(_floor, min(r, g, b)) + 0.04)
         log.warning("Windows refused a color setting; limiting how extreme it can be (floor %.2f)", _floor)
+
+
+def reset_gamma_limit():
+    """Forget the learned limit, so the next change tries the full setting again."""
+    global _floor
+    _floor = 0.0
+
+
+def relax_gamma_limit(amount=0.08):
+    """Slowly lower the learned limit, so a one-off refusal can't hold the screen back for long."""
+    global _floor
+    _floor = max(0.0, _floor - amount)
 
 
 def apply_filter(strength, brightness, all_monitors=True):
@@ -640,6 +677,8 @@ def load_settings():
         with open(CONFIG_PATH, encoding="utf-8") as f:
             loaded = json.load(f)
         s.update(loaded)
+        if "welcome_done" not in loaded:  # existing users have already been welcomed
+            s["welcome_done"] = True
         if "theme" not in loaded and "dark_theme" in loaded:  # settings from before themes existed
             s["theme"] = "Dark" if loaded["dark_theme"] else "Light"
     except (OSError, ValueError):
@@ -818,6 +857,12 @@ class EyeCareApp:
         self.break_active = False
         self.break_index = 0
         self._break = None
+        self._quick = None
+        self._quick_deadline = 0.0
+        self._bed_toast = None
+        self.bed_nudged_key = None
+        self.bed_snooze_until = None
+        self._welcome = None
         self.idle_counted = False
         self.reapply_burst = 0
         self.last_tick_time = time.time()
@@ -859,6 +904,8 @@ class EyeCareApp:
         self.root.after(1000, self.poll)
         self.root.after(200, self.pump)
         self.root.after(6000, self.auto_check_updates)
+        if not self.get("welcome_done") and not (start_hidden and self.icon):
+            self.root.after(900, self.show_welcome)
 
     # --- helpers ---
     def get(self, key):
@@ -952,14 +999,16 @@ class EyeCareApp:
         look.button(r, "Save current...", self.save_preset, kind="accent").pack(side="left", padx=2)
         look.button(r, "Delete", self.delete_preset).pack(side="left", padx=2)
 
-        c = card("Filter", "Pause the filter")
+        c = card("Filter", "Pause or fix the filter")
         r = row(c, (0, 0))
         for text, command in (("1 hour", lambda: self.pause_for(60)),
                               ("Until tomorrow", lambda: self.pause_for(until_tomorrow=True)),
-                              ("Resume", self.resume)):
+                              ("Resume", self.resume), ("Fix screen", self.fix_screen)):
             look.button(r, text, command).pack(side="left", expand=True, fill="x", padx=2)
         self.source_text = tk.StringVar()
         look.label(c, textvariable=self.source_text, role="muted", wraplength=420).pack(anchor="w", pady=(8, 0))
+        look.label(c, "Fix screen clears every effect and applies it again (Ctrl+Alt+R). "
+                      "Use it if the screen ever looks wrong.", role="muted", wraplength=420).pack(anchor="w", pady=(4, 0))
 
         # Break
         c = card("Break", "Break reminders")
@@ -967,13 +1016,16 @@ class EyeCareApp:
         look.toggle(c, "Play a sound", self.v["break_sound"]).pack(anchor="w", pady=(4, 0))
         pair(c, "Work (minutes)", lambda p: look.spin(p, self.v["work_min"], 1, 180, chars=4))
         pair(c, "Rest (seconds)", lambda p: look.spin(p, self.v["rest_sec"], 5, 300, chars=4))
+        self.timer_text = tk.StringVar()
+        look.label(c, textvariable=self.timer_text, role="muted", wraplength=420).pack(anchor="w", pady=(8, 0))
+        look.button(c, "Take a break now", self.show_break, kind="accent").pack(anchor="w", pady=(8, 0))
         c = card("Break", "When I'm away")
         look.toggle(c, "Wait while I'm away from the PC", self.v["idle_on"]).pack(anchor="w")
         pair(c, "Count as a break after (minutes)", lambda p: look.spin(p, self.v["idle_min"], 1, 60, chars=4))
-        c = card("Break", "Next break")
-        self.timer_text = tk.StringVar()
-        look.label(c, textvariable=self.timer_text, role="muted", wraplength=420).pack(anchor="w")
-        look.button(c, "Take a break now", self.show_break, kind="accent").pack(anchor="w", pady=(8, 0))
+        c = card("Break", "Bedtime")
+        look.toggle(c, "Nudge me at bedtime and dim until 05:00", self.v["bedtime_on"]).pack(anchor="w")
+        pair(c, "Bedtime (HH:MM)", lambda p: look.entry(p, self.v["bedtime_time"], chars=7))
+        pair(c, "Extra dim overnight (%)", lambda p: look.spin(p, self.v["bedtime_dim"], 0, 60, step=5, chars=3))
 
         # Schedule
         c = card("Schedule", "Automatic preset")
@@ -1071,9 +1123,10 @@ class EyeCareApp:
         c = card("General", "Help")
         r = row(c, (0, 0))
         look.button(r, "Open log folder", self.open_log_folder).pack(side="left", padx=(0, 6))
-        look.button(r, "Copy diagnostics", self.copy_diagnostics).pack(side="left")
+        look.button(r, "Copy diagnostics", self.copy_diagnostics).pack(side="left", padx=(0, 6))
+        look.button(r, "Show welcome", self.show_welcome).pack(side="left")
         self.hotkey_text = tk.StringVar(
-            value="Hotkeys: Ctrl+Alt+E on/off, Ctrl+Alt+Up/Down brightness, Ctrl+Alt+P pause, Ctrl+Alt+G grayscale")
+            value="Hotkeys: Ctrl+Alt+E on/off, Up/Down brightness, P pause, G grayscale, R fix screen")
         look.label(c, textvariable=self.hotkey_text, role="muted", wraplength=420).pack(anchor="w", pady=(8, 0))
         note = ("Closing this window hides EyeCare in the system tray. Use the tray icon's Quit to exit."
                 if TRAY_OK else
@@ -1124,7 +1177,20 @@ class EyeCareApp:
             presets[name] = (p["strength"], p["brightness"], p.get("dim", 0), p.get("gray", 0))
         return presets
 
+    def bedtime_active(self, now=None):
+        if not self.get("bedtime_on"):
+            return False
+        now = now or datetime.now()
+        return in_schedule(parse_hm(self.get("bedtime_time")), BEDTIME_END, now.hour * 60 + now.minute)
+
     def effective(self):
+        st, br, dim, gray, source = self._base_effective()
+        if self.bedtime_active() and not source.startswith(("Paused", "App profile")):
+            st, dim = max(st, BEDTIME_WARMTH), max(dim, self.get("bedtime_dim"))
+            source += " + bedtime dimming"
+        return st, br, dim, gray, source
+
+    def _base_effective(self):
         now = datetime.now()
         if self.paused_until:
             if now < self.paused_until:
@@ -1212,6 +1278,7 @@ class EyeCareApp:
         changed = sig != self.screen_sig
         if gap > 5 or changed or (self.was_locked and not locked):
             active_displays(force=True)
+            reset_gamma_limit()
             if changed:
                 self.overlay.fit()
             self.reapply_burst = 6
@@ -1389,6 +1456,11 @@ class EyeCareApp:
         if self.ticks % 60 == 0:
             self.stats.save()
             self.update_sun_text()
+        if self.ticks % 120 == 0:
+            relax_gamma_limit()
+        self.check_bedtime()
+        if self._quick is not None and time.time() > self._quick_deadline:
+            self.close_quick_panel()
         if self.ticks % 10 == 0:
             self.refresh_stats_view()
         self.root.after(1000, self.poll)
@@ -1567,6 +1639,8 @@ class EyeCareApp:
             raise ValueError(key)
         if key == "theme" and text not in eui.THEMES:
             raise ValueError(key)
+        if key == "bedtime_time" and parse_hm(text) is None:
+            raise ValueError(key)
         if key == "accent_color" and text and not eui.valid_hex(text):
             raise ValueError(key)
         return text
@@ -1668,6 +1742,7 @@ class EyeCareApp:
             (3, mods, 0x28, "Ctrl+Alt+Down"),
             (4, mods, 0x50, "Ctrl+Alt+P"),
             (5, mods, 0x47, "Ctrl+Alt+G"),
+            (6, mods, 0x52, "Ctrl+Alt+R"),
         ]
         self.hotkeys = Hotkeys(bindings, lambda hid: self.ui(lambda: self.on_hotkey(hid)))
         self.hotkeys.start()
@@ -1689,6 +1764,8 @@ class EyeCareApp:
             self.toggle_pause()
         elif hid == 5:
             self.toggle_gray()
+        elif hid == 6:
+            self.fix_screen()
 
     # --- tray / window ---
     def start_tray(self):
@@ -1706,7 +1783,8 @@ class EyeCareApp:
             return (pystray.MenuItem(name, preset_action(name)) for name in list(self.all_presets()))
 
         menu = pystray.Menu(
-            pystray.MenuItem("Open EyeCare", act(self.show_window), default=True),
+            pystray.MenuItem("Quick settings", act(self.toggle_quick_panel), default=True),
+            pystray.MenuItem("Open EyeCare", act(self.show_window)),
             pystray.MenuItem("Filter enabled", act(self.toggle_filter), checked=lambda item: self.filter_flag),
             pystray.MenuItem("Grayscale (reading mode)", act(self.toggle_gray), checked=lambda item: self.gray_flag),
             pystray.MenuItem("Pause filter", pystray.Menu(
@@ -1716,6 +1794,7 @@ class EyeCareApp:
             )),
             pystray.MenuItem("Presets", pystray.Menu(preset_items)),
             pystray.MenuItem("Take a break now", act(self.show_break)),
+            pystray.MenuItem("Fix screen (reset)", act(self.fix_screen)),
             pystray.Menu.SEPARATOR,
             pystray.MenuItem("Quit", act(self.quit_app)),
         )
@@ -1795,9 +1874,230 @@ class EyeCareApp:
         messagebox.showinfo("Copied", "Diagnostic info copied. Paste it into your message.", parent=self.root)
 
     def show_window(self):
+        self.close_quick_panel()
         self.root.deiconify()
         self.root.lift()
         self.root.focus_force()
+        if not self.get("welcome_done") and self._welcome is None:
+            self.root.after(400, self.show_welcome)
+
+    # --- fix screen ---
+    def fix_screen(self):
+        """Clear every effect and apply it again from scratch, in case the screen gets stuck."""
+        log.info("Fix screen requested")
+        reset_gamma_limit()
+        active_displays(force=True)
+        self.cancel_fade()
+        self.overlay.destroy()
+        reset_screen()
+        self.target = self.current = IDENTITY
+        self.reapply_burst = 4
+        self.refresh_screen(force=True)
+        if self.icon:
+            try:
+                self.icon.notify("Screen refreshed", "EyeCare")
+            except Exception:
+                pass
+
+    # --- quick settings panel (click the tray icon) ---
+    def toggle_quick_panel(self):
+        if self._quick is not None:
+            self.close_quick_panel()
+        else:
+            self.open_quick_panel()
+
+    def close_quick_panel(self):
+        if self._quick is not None:
+            try:
+                self._quick.destroy()
+            except tk.TclError:
+                pass
+            self._quick = None
+            self.look.prune()
+
+    def _quick_focus_check(self):
+        if self._quick is None:
+            return
+        try:
+            focused = self._quick.focus_displayof()
+        except (KeyError, tk.TclError):
+            focused = None
+        if focused is None:
+            self.close_quick_panel()
+
+    def open_quick_panel(self):
+        look, c = self.look, self.look.colors
+        pop = tk.Toplevel(self.root)
+        pop.overrideredirect(True)
+        pop.attributes("-topmost", True)
+        try:
+            pop.attributes("-transparentcolor", c["bg"])  # rounded corners on Windows
+        except tk.TclError:
+            pass
+        pop.configure(bg=c["bg"])
+        card = look.card(pop, None, "bg", pad=14)
+        card.pack()
+        body = card.inner
+        head = look.frame(body, "card")
+        head.pack(fill="x")
+        look.label(head, "EyeCare", role="title").pack(side="left")
+        look.button(head, "Open", self.show_window, height=28, width=70).pack(side="right")
+        for var, key, low, high in ((self.warm_label, "strength", 0, 100), (self.bright_label, "brightness", 30, 100),
+                                    (self.dim_label, "extra_dim", 0, 80), (self.gray_label, "gray", 0, 100)):
+            r = look.frame(body, "card")
+            r.pack(fill="x", pady=(8, 0))
+            look.label(r, textvariable=var, width=17).pack(side="left")
+            look.slider(r, self.v[key], low, high).pack(side="left", fill="x", expand=True)
+        r = look.frame(body, "card")
+        r.pack(fill="x", pady=(10, 0))
+        for name in PRESETS:
+            look.button(r, name, lambda n=name: self.set_preset(n), height=30).pack(
+                side="left", expand=True, fill="x", padx=2)
+        r = look.frame(body, "card")
+        r.pack(fill="x", pady=(6, 0))
+        look.button(r, "Pause 1 hour", lambda: self.pause_for(60), height=30).pack(
+            side="left", expand=True, fill="x", padx=2)
+        look.button(r, "Fix screen", self.fix_screen, height=30).pack(side="left", expand=True, fill="x", padx=2)
+
+        pop.update_idletasks()
+        w, h = card.winfo_reqwidth(), card.winfo_reqheight()
+        left, top, right, bottom = work_area(self.root)
+        pop.geometry(f"{w}x{h}+{max(left, right - w - 12)}+{max(top, bottom - h - 12)}")
+        self._quick = pop
+        self._quick_deadline = time.time() + 25
+
+        def keep_open(_e=None):
+            self._quick_deadline = time.time() + 25
+
+        for event in ("<Motion>", "<ButtonPress>", "<Key>"):
+            pop.bind(event, keep_open, add="+")
+        pop.bind("<Escape>", lambda e: self.close_quick_panel())
+        pop.bind("<FocusOut>", lambda e: self.root.after(250, self._quick_focus_check))
+        pop.focus_force()
+
+    # --- bedtime nudge ---
+    def bedtime_key(self, now):
+        start = parse_hm(self.get("bedtime_time"))
+        minutes = now.hour * 60 + now.minute
+        day = now.date() if start is not None and minutes >= start else now.date() - timedelta(days=1)
+        return day.isoformat()
+
+    def check_bedtime(self, now=None):
+        now = now or datetime.now()
+        if self._bed_toast is not None or not self.bedtime_active(now):
+            return
+        if self.bed_snooze_until and now < self.bed_snooze_until:
+            return
+        key = self.bedtime_key(now)
+        if self.bed_nudged_key == key:
+            return
+        self.bed_nudged_key = key
+        self.bed_snooze_until = None
+        self.show_bedtime_nudge()
+
+    def show_bedtime_nudge(self):
+        look, c = self.look, self.look.colors
+        w, h = 370, 176
+        win = tk.Toplevel(self.root)
+        win.attributes("-topmost", True)
+        win.overrideredirect(True)
+        try:
+            win.attributes("-transparentcolor", c["bg"])
+        except tk.TclError:
+            pass
+        win.configure(bg=c["bg"])
+        left, top, right, bottom = work_area(self.root)
+        win.geometry(f"{w}x{h}+{max(left, right - w - 16)}+{max(top, bottom - h - 16)}")
+        cv = tk.Canvas(win, width=w, height=h, bg=c["bg"], highlightthickness=0, bd=0)
+        cv.pack()
+        panel = look.shape(w, h, look.r_card(), c["card"], c["accent"], 2)
+        cv.create_image(0, 0, image=panel, anchor="nw")
+        cv.create_text(26, 36, text="It's getting late", anchor="w", fill=c["text"], font=look.font(14, True))
+        cv.create_text(26, 66, anchor="nw", fill=c["muted"], font=look.font(10), width=w - 52,
+                       text="Time to wind down. Your screen is warmer and dimmer for the night.")
+        state = {"job": None, "panel": panel}
+
+        def close(snooze=False):
+            if state["job"]:
+                try:
+                    win.after_cancel(state["job"])
+                except tk.TclError:
+                    pass
+            win.destroy()
+            self._bed_toast = None
+            self.look.prune()
+            if snooze:
+                self.bed_nudged_key = None
+                self.bed_snooze_until = datetime.now() + timedelta(minutes=15)
+
+        snooze = look.button(cv, "Snooze 15 min", lambda: close(True), width=130, height=32)
+        okay = look.button(cv, "OK", lambda: close(False), kind="accent", width=90, height=32)
+        cv.create_window(26, h - 34, window=snooze, anchor="w")
+        cv.create_window(w - 26, h - 34, window=okay, anchor="e")
+        state["job"] = win.after(60000, lambda: close(False))
+        self._bed_toast = {"window": win, "close": close}
+        self.beep(winsound.MB_ICONASTERISK)
+
+    # --- welcome screen (first run) ---
+    def show_welcome(self):
+        if self._welcome is not None:
+            try:
+                self._welcome.lift()
+                return
+            except tk.TclError:
+                self._welcome = None
+        look, c = self.look, self.look.colors
+        win = tk.Toplevel(self.root)
+        win.title("Welcome to EyeCare")
+        win.configure(bg=c["bg"])
+        win.resizable(False, False)
+        try:
+            win.iconbitmap(resource_path("eyecare.ico"))
+        except tk.TclError:
+            pass
+        w, h = 520, 640
+        win.geometry(f"{w}x{h}+{max(0, (win.winfo_screenwidth() - w) // 2)}+{max(0, (win.winfo_screenheight() - h) // 3)}")
+        body = look.frame(win, "bg")
+        body.pack(fill="both", expand=True, padx=16, pady=14)
+        look.label(body, "Welcome to EyeCare", role="big", bgkey="bg").pack(anchor="w")
+        look.label(body, "A calmer screen in three quick steps.", role="muted", bgkey="bg").pack(anchor="w", pady=(2, 10))
+
+        card = look.card(body, "1. Pick a look")
+        card.pack(fill="x", pady=(0, 8))
+        look.chips(card.inner, self.v["theme"]).pack(fill="x")
+
+        card = look.card(body, "2. Choose a starting preset")
+        card.pack(fill="x", pady=(0, 8))
+        r = look.frame(card.inner, "card")
+        r.pack(fill="x")
+        for name in ("Reading", "Night", "Grayscale", "Normal"):
+            look.button(r, name, lambda n=name: self.set_preset(n)).pack(side="left", expand=True, fill="x", padx=2)
+
+        card = look.card(body, "3. Start with Windows?")
+        card.pack(fill="x", pady=(0, 8))
+        look.toggle(card.inner, "Start EyeCare when Windows starts", self.v["autostart"]).pack(anchor="w")
+
+        card = look.card(body, "Handy hotkeys (they work in any app)")
+        card.pack(fill="x", pady=(0, 10))
+        for keys, what in (("Ctrl+Alt+E", "turn the filter on or off"), ("Ctrl+Alt+Up / Down", "brighter or dimmer"),
+                           ("Ctrl+Alt+P", "pause the filter"), ("Ctrl+Alt+G", "grayscale for reading"),
+                           ("Ctrl+Alt+R", "fix the screen if it looks wrong")):
+            r = look.frame(card.inner, "card")
+            r.pack(fill="x", pady=1)
+            look.label(r, keys, role="accent", width=19).pack(side="left")
+            look.label(r, what, role="muted").pack(side="left")
+
+        def done():
+            self.v["welcome_done"].set(True)
+            self._welcome = None
+            win.destroy()
+            self.look.prune()
+
+        look.button(body, "Get started", done, kind="accent", width=150, height=38).pack(anchor="e")
+        win.protocol("WM_DELETE_WINDOW", done)
+        self._welcome = win
+        win.lift()
+        win.focus_force()
 
     def on_close(self):
         if self.icon:

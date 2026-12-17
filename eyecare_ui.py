@@ -185,6 +185,17 @@ class UI:
     def register(self, widget):
         self._widgets.append(widget)
 
+    def prune(self):
+        """Forget widgets that were destroyed (for example a closed pop-up)."""
+        alive = []
+        for w in self._widgets:
+            try:
+                if w.winfo_exists():
+                    alive.append(w)
+            except tk.TclError:
+                pass
+        self._widgets = alive
+
     # --- widget factories ---
     def frame(self, parent, bgkey="card", **kw):
         return Frame(parent, self, bgkey, **kw)
@@ -256,8 +267,10 @@ class Label(tk.Label):
 
     def restyle(self):
         c = self.ui.colors
-        fg = {"text": c["text"], "muted": c["muted"], "accent": c["accent"], "title": c["text"]}[self.role]
-        size, bold = {"text": (10, False), "muted": (9, False), "accent": (10, True), "title": (11, True)}[self.role]
+        fg = {"text": c["text"], "muted": c["muted"], "accent": c["accent"], "title": c["text"],
+              "big": c["text"]}[self.role]
+        size, bold = {"text": (10, False), "muted": (9, False), "accent": (10, True), "title": (11, True),
+                      "big": (17, True)}[self.role]
         self.configure(bg=c[self.bgkey], fg=fg, font=self.ui.font(size, bold))
 
 
