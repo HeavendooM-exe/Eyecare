@@ -104,6 +104,12 @@ class UI:
         light = luminance(c["bg"]) > 0.5
         c["accent_hover"] = mix(c["accent"], "#000000" if light else "#ffffff", 0.14)
         c["hover"] = mix(c["field"], c["text"], 0.10)
+        # see-through color for pop-up corners: close to the background, but used by nothing else
+        key = c["bg"]
+        while key in c.values():
+            r, g, b = hex_to_rgb(key)
+            key = rgb_to_hex((r, g, b - 1 if b > 0 else b + 1))
+        c["key"] = key
         self.colors = c
 
     def _apply(self):
@@ -746,7 +752,7 @@ class RoundCombo(_Widget):
         pop = tk.Toplevel(self)
         pop.overrideredirect(True)
         pop.attributes("-topmost", True)
-        key = c["bg"]
+        key = c["key"]
         try:
             pop.attributes("-transparentcolor", key)  # rounded corners on Windows
         except tk.TclError:

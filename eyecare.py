@@ -22,6 +22,7 @@ Features
   * Re-applies the filter after sleep, unlock and monitor changes
   * Daily stats, system tray icon, start with Windows
   * Rounded, smooth look: Red & Black, Dark and Light themes, your own accent color, and a roundness slider
+  * Floating button that hides at a screen edge and slides out on hover
   * Quick settings panel (click the tray icon), a Fix screen reset, a bedtime nudge with
     overnight dimming, and a welcome screen on first run
   * Clicking the pinned taskbar shortcut again opens the window of the running app
@@ -66,6 +67,7 @@ import winsound
 
 try:
     import eyecare_ui as eui
+    import eyecare_widget
 except ImportError as e:  # Pillow is needed to draw the rounded look
     ctypes.WinDLL("user32").MessageBoxW(
         None, f"EyeCare needs the Pillow package.\n\nInstall it with:  pip install pillow\n\n{e}", "EyeCare", 0x10)
@@ -177,6 +179,9 @@ DEFAULTS = {
     "bedtime_dim": 25,
     "welcome_done": False,
     "update_check": True,
+    "widget_on": True,       # floating button
+    "widget_pos": "",        # "edge,offset,x,y"; empty = right edge
+    "widget_opacity": 70,    # floating button see-through level, 20-100
     "autostart": False,
     "start_minimized": False,
     "app_profiles": {},
@@ -191,14 +196,14 @@ VAR_TYPES = {
     "schedule_end": str, "schedule_preset": str, "latitude": str, "longitude": str,
     "smooth_fade": bool, "all_monitors": bool, "theme": str, "accent_color": str, "roundness": int,
     "animations": bool, "bedtime_on": bool, "bedtime_time": str, "bedtime_dim": int,
-    "welcome_done": bool, "update_check": bool,
+    "welcome_done": bool, "update_check": bool, "widget_on": bool, "widget_pos": str, "widget_opacity": int,
     "autostart": bool, "start_minimized": bool,
 }
 
 LIMITS = {"strength": (0, 100), "brightness": (30, 100), "extra_dim": (0, 80),
-          "gray": (0, 100), "roundness": (0, 100), "bedtime_dim": (0, 60), "work_min": (1, 180), "rest_sec": (5, 300), "idle_min": (1, 60)}
+          "gray": (0, 100), "roundness": (0, 100), "widget_opacity": (20, 100), "bedtime_dim": (0, 60), "work_min": (1, 180), "rest_sec": (5, 300), "idle_min": (1, 60)}
 
-EXPORT_KEYS = [k for k in VAR_TYPES if k not in ("autostart", "welcome_done")]  # per-PC settings
+EXPORT_KEYS = [k for k in VAR_TYPES if k not in ("autostart", "welcome_done", "widget_pos")]  # per-PC settings
 
 BREAK_TIPS = [
     "Look at something about 20 feet (6 m) away",
@@ -888,6 +893,8 @@ class EyeCareApp:
         self.refresh_stats_view()
         self.update_sun_text()
         self.update_labels()
+        self.widget_flag = self.s["widget_on"]
+        self.widget = eyecare_widget.FloatingWidget(self, self.all_presets)
         self._loading = False
         for var in self.v.values():
             var.trace_add("write", self.on_change)
@@ -901,6 +908,7 @@ class EyeCareApp:
         self.start_hotkeys()
         self.start_event_listeners()
         self.refresh_screen(force=True)
+        self.widget.refresh()
         self.root.after(1000, self.poll)
         self.root.after(200, self.pump)
         self.root.after(6000, self.auto_check_updates)
@@ -1097,6 +1105,13 @@ class EyeCareApp:
         self.accent_label = tk.StringVar()
         look.label(r, textvariable=self.accent_label, role="muted").pack(side="right", padx=4)
         look.swatch(r).pack(side="right", padx=6)
+        c = card("Look", "Floating button")
+        self.widget_label = tk.StringVar()
+        r = row(c, (0, 0))
+        look.label(r, textvariable=self.widget_label, width=17).pack(side="left")
+        look.slider(r, self.v["widget_opacity"], 20, 100).pack(side="left", fill="x", expand=True)
+        look.label(c, "Hides at a screen edge. Move the mouse there and it slides out. "
+                      "Drag it to move it to another edge.", role="muted", wraplength=420).pack(anchor="w", pady=(4, 0))
         c = card("Look", "Shape and motion")
         self.round_label = tk.StringVar()
         r = row(c, (0, 0))
@@ -1107,7 +1122,7 @@ class EyeCareApp:
 
         # General
         c = card("General", "Startup and behavior")
-        for text, key in (("Start with Windows", "autostart"), ("Start hidden in the tray", "start_minimized"),
+        for text, key in (("Floating button", "widget_on"), ("Start with Windows", "autostart"), ("Start hidden in the tray", "start_minimized"),
                           ("Smooth fade between settings", "smooth_fade"), ("Apply to all monitors", "all_monitors")):
             look.toggle(c, text, self.v[key]).pack(anchor="w", pady=(0, 3))
         c = card("General", "Backup and updates")
@@ -1151,6 +1166,7 @@ class EyeCareApp:
         self.dim_label.set(f"Extra dim: {self.get('extra_dim')}%")
         self.gray_label.set(f"Grayscale: {self.get('gray')}%")
         self.round_label.set(f"Roundness: {self.get('roundness')}%")
+        self.widget_label.set(f"Opacity: {self.get('widget_opacity')}%")
         accent = self.get("accent_color")
         self.accent_label.set(accent if eui.valid_hex(accent) else "Theme default")
 
@@ -1281,6 +1297,7 @@ class EyeCareApp:
             reset_gamma_limit()
             if changed:
                 self.overlay.fit()
+                self.widget.keep_on_screen()
             self.reapply_burst = 6
         self.screen_sig = sig
         self.was_locked = locked
@@ -1381,6 +1398,7 @@ class EyeCareApp:
             return
         self.filter_flag = bool(self.get("filter_on"))
         self.gray_flag = self.get("gray") > 0
+        self.widget_flag = bool(self.get("widget_on"))
         self.seconds_left = min(self.seconds_left, max(1, self.get("work_min")) * 60)
 
         want = bool(self.get("autostart"))
@@ -1402,6 +1420,7 @@ class EyeCareApp:
         self.update_labels()
         self.update_sun_text()
         self.refresh_screen(force=True)
+        self.widget.refresh()
 
     def update_sun_text(self):
         ll = self.latlon()
@@ -1459,6 +1478,7 @@ class EyeCareApp:
         if self.ticks % 120 == 0:
             relax_gamma_limit()
         self.check_bedtime()
+        self.widget.refresh()
         if self._quick is not None and time.time() > self._quick_deadline:
             self.close_quick_panel()
         if self.ticks % 10 == 0:
@@ -1486,7 +1506,7 @@ class EyeCareApp:
         win = tk.Toplevel(self.root)
         win.attributes("-topmost", True)
         win.overrideredirect(True)
-        key = c["bg"]
+        key = c["key"]
         try:
             win.attributes("-transparentcolor", key)  # rounded corners on Windows
         except tk.TclError:
@@ -1787,6 +1807,9 @@ class EyeCareApp:
             pystray.MenuItem("Open EyeCare", act(self.show_window)),
             pystray.MenuItem("Filter enabled", act(self.toggle_filter), checked=lambda item: self.filter_flag),
             pystray.MenuItem("Grayscale (reading mode)", act(self.toggle_gray), checked=lambda item: self.gray_flag),
+            pystray.MenuItem("Floating button",
+                             act(lambda: self.v["widget_on"].set(not self.get("widget_on"))),
+                             checked=lambda item: self.widget_flag),
             pystray.MenuItem("Pause filter", pystray.Menu(
                 pystray.MenuItem("For 1 hour", act(lambda: self.pause_for(60))),
                 pystray.MenuItem("Until tomorrow morning", act(lambda: self.pause_for(until_tomorrow=True))),
@@ -1926,16 +1949,17 @@ class EyeCareApp:
             self.close_quick_panel()
 
     def open_quick_panel(self):
+        self.widget.close_panel()
         look, c = self.look, self.look.colors
         pop = tk.Toplevel(self.root)
         pop.overrideredirect(True)
         pop.attributes("-topmost", True)
         try:
-            pop.attributes("-transparentcolor", c["bg"])  # rounded corners on Windows
+            pop.attributes("-transparentcolor", c["key"])  # rounded corners on Windows
         except tk.TclError:
             pass
-        pop.configure(bg=c["bg"])
-        card = look.card(pop, None, "bg", pad=14)
+        pop.configure(bg=c["key"])
+        card = look.card(pop, None, "key", pad=14)
         card.pack()
         body = card.inner
         head = look.frame(body, "card")
@@ -2002,13 +2026,13 @@ class EyeCareApp:
         win.attributes("-topmost", True)
         win.overrideredirect(True)
         try:
-            win.attributes("-transparentcolor", c["bg"])
+            win.attributes("-transparentcolor", c["key"])
         except tk.TclError:
             pass
-        win.configure(bg=c["bg"])
+        win.configure(bg=c["key"])
         left, top, right, bottom = work_area(self.root)
         win.geometry(f"{w}x{h}+{max(left, right - w - 16)}+{max(top, bottom - h - 16)}")
-        cv = tk.Canvas(win, width=w, height=h, bg=c["bg"], highlightthickness=0, bd=0)
+        cv = tk.Canvas(win, width=w, height=h, bg=c["key"], highlightthickness=0, bd=0)
         cv.pack()
         panel = look.shape(w, h, look.r_card(), c["card"], c["accent"], 2)
         cv.create_image(0, 0, image=panel, anchor="nw")
@@ -2109,6 +2133,7 @@ class EyeCareApp:
         self.save()
         self.stats.save()
         self.cancel_fade()
+        self.widget.destroy()
         self.overlay.destroy()
         reset_screen()
         if self.icon:
