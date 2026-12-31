@@ -1,83 +1,47 @@
-# EyeCare
-
-A lightweight eye-protection app for Windows, inspired by CareUEyes. It warms your screen colors to cut blue light, dims the display, and reminds you to rest your eyes. It is written in Python with no heavy dependencies.
-
-> Windows only. It uses the Windows gamma ramp API, so it will not run on macOS or Linux.
-
-## Features
-
-- **Blue light filter:** adjustable warmth and brightness
-- **Presets:** Normal, Reading and Night in one click
-- **Break reminders:** the 20-20-20 rule by default (every 20 minutes, look away for 20 seconds), with adjustable times
-- **Schedule:** switch to a preset automatically, such as Night from 19:00 to 06:00 (overnight ranges work)
-- **Per-app profiles:** give an app its own settings while it is focused, for example no tint in a photo editor
-- **System tray:** closing the window hides the app in the tray; the tray menu has quick actions
-- **Start with Windows:** optional, and it can start hidden in the tray
-- **Saved settings:** stored in `%APPDATA%\EyeCare\settings.json`
-- **Safe by design:** the screen resets to normal when the app exits, and brightness never drops below 30%
-
-## Download (easiest)
-
-1. Go to the **Releases** page of this repository and download `EyeCare.zip`.
-2. Unzip it and move `EyeCare.exe` to a permanent folder, such as `C:\EyeCare`.
-3. Double-click `EyeCare.exe`.
-
-Windows may show "Windows protected your PC" because the app is not code-signed. Click **More info**, then **Run anyway**. Some antivirus programs also flag apps built with PyInstaller by mistake. If that bothers you, run from source (below) and read the code first.
-
-## Run from source
-
-Requirements: Windows and Python 3.8 or newer.
-
-```bat
+EyeCare
+An eye-comfort app for Windows. It warms your screen, dims it past the usual limit, takes the color out for reading, and reminds you to rest your eyes. Think CareUEyes, with its own look.
+Current version: 2.6.0
+Download
+Get the installer, the zip or the plain exe from the latest release. Windows 10 and 11.
+The app checks GitHub for new versions once a day. You can turn that off in General.
+What it does
+• Warm filter in Kelvin from 6500 K down to 2700 K, plus brightness.
+• Extra dim that goes darker than your screen’s own limit.
+• Grayscale from 0 to 100 percent, for reading.
+• Presets: Normal, Reading, Night, Grayscale, and your own.
+• Schedule: custom times, or automatic sunset to sunrise from your coordinates.
+• Per-app profiles, for example no tint while Photoshop is focused.
+• Break reminders (20-20-20) with eye exercises, an optional sound, and idle detection. A long absence counts as a break.
+• Bedtime nudge that warms and dims the screen overnight until 05:00.
+• Floating button that hides at a screen edge. Move the mouse there and it slides out. Click it for warmth, brightness and modes. Drag it to move it to another edge. Its opacity is set in the Look tab.
+• Quick panel: click the tray icon.
+• Fix screen if anything ever looks wrong.
+• Stats, settings backup (import and export), and start with Windows.
+• Look: Red & Black, Dark and Light themes, your own accent color, and a roundness slider.
+When several things apply, the order is: pause, then app profile, then schedule, then your manual settings.
+Hotkeys
+They work in any app.
+• Ctrl+Alt+E: filter on or off
+• Ctrl+Alt+Up and Ctrl+Alt+Down: brighter and dimmer
+• Ctrl+Alt+P: pause or resume
+• Ctrl+Alt+G: grayscale on or off
+• Ctrl+Alt+R: fix the screen
+Run from source
 pip install -r requirements.txt
 python eyecare.py
-```
-
-`pystray` and `pillow` provide the tray icon. Without them the app still works, but closing the window exits the app.
-
-## Build the .exe yourself
-
-```bat
-build.bat
-```
-
-This installs PyInstaller and creates `dist\EyeCare.exe`.
-
-## How to use it
-
-| Tab | What it does |
-| --- | --- |
-| **Filter** | Turn the filter on or off, set warmth and brightness, pick a preset |
-| **Break** | Turn reminders on or off, set work minutes and rest seconds, or take a break now |
-| **Schedule** | Pick start and end times (`HH:MM`) and the preset to use in that window |
-| **Apps** | Add apps by exe name (use **Detect in 3s** to grab the focused app) with their own warmth and brightness |
-| **General** | Start with Windows, start hidden in the tray |
-
-**Which setting wins?** App profile, then schedule, then your manual settings. The Filter tab shows which one is active.
-
-**Start with Windows** stores the path of the file you ran. Move `EyeCare.exe` to its permanent folder first, then tick the box. If you move it later, untick and re-tick it.
-
-## Known limitations
-
-- Some fullscreen games and GPU drivers reset the gamma ramp. EyeCare reapplies the filter every 30 seconds, but a few setups may still override it.
-- Windows restricts how extreme the gamma ramp can be, so very strong settings may be limited by the system.
-- Per-app profiles apply to the whole screen while that app is focused, not just to its window.
-
-## Troubleshooting
-
-- **Screen too dim or too orange:** right-click the tray icon and choose **Quit**. The screen returns to normal. Then lower the warmth or raise the brightness.
-- **No tray icon:** run `pip install pystray pillow` and restart the app.
-- **Windows hides the tray icon:** click the **^** arrow and drag the eye icon onto the taskbar.
-- **Nothing happens when I double-click it:** the app allows only one copy at a time. Look for the eye icon in the tray and choose **Open EyeCare**.
-
-## Project files
-
-| File | Purpose |
-| --- | --- |
-| `eyecare.py` | The whole app |
-| `requirements.txt` | Python packages for the tray icon |
-| `build.bat` | Builds the standalone `.exe` with PyInstaller |
-
-## License
-
-Add a license before sharing widely. If you aren't sure which, MIT is a common, simple choice. GitHub can add it for you under **Add file, Create new file, `LICENSE`**.
+The files eyecare.py, eyecare_ui.py and eyecare_widget.py must sit in the same folder as eyecare.ico and logo.png.
+Build
+Run build.bat. It makes the exe, the zip and the installer (the installer needs Inno Setup 6).
+Releases are built on GitHub by .github/workflows/release.yml. The tag must be v plus the version inside eyecare.py, for example v2.6.0.
+Settings and logs
+Everything is stored on your PC in %APPDATA%\EyeCare: settings.json, stats.json and eyecare.log.
+Code signing policy
+We are applying for free code signing from the SignPath Foundation. Until it is approved, the installer is unsigned and Windows may show a blue warning.
+Once approved: free code signing provided by SignPath.io, certificate by SignPath Foundation.
+• Roles: the maintainer, Nazmul Hossain (GitHub: HeavendooM-exe), is author, reviewer and approver.
+• What is signed: only binaries built from this repository by the GitHub Actions workflow.
+• Security: everyone with access uses multi-factor authentication on GitHub and SignPath.
+Privacy
+EyeCare does not collect or send your data. Settings and stats stay on your PC. The only network request is the optional update check, which contacts GitHub.
+License
+MIT. See the LICENSE file.
