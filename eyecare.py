@@ -1,5 +1,5 @@
 """
-EyeCare 2.5.0 - a CareUEyes-style eye protection app for Windows.
+EyeCare 2.6.0 - a CareUEyes-style eye protection app for Windows.
 
 Features
   * Blue-light filter shown in Kelvin (6500 K down to 2700 K) + brightness
@@ -81,7 +81,7 @@ except ImportError:  # app still works without a tray icon
     TRAY_OK = False
 
 APP_NAME = "EyeCare"
-APP_VERSION = "2.5.0"
+APP_VERSION = "2.6.0"
 GITHUB_REPO = "HeavendooM-exe/Eyecare"
 RELEASES_URL = f"https://github.com/{GITHUB_REPO}/releases/latest"
 RUN_KEY = r"Software\Microsoft\Windows\CurrentVersion\Run"
